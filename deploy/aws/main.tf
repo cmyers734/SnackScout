@@ -56,6 +56,15 @@ variable "github_repo" {
   default = "kieran-snack/SnackScout"
 }
 
+# How GitHub names the repo in its sign-in token. Newer repos use an "immutable" form with the owner and
+# repo ids, e.g. repo:owner@123/SnackScout@456. Find it with:
+#   gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix
+# Leave empty for the classic form, repo:<github_repo>.
+variable "github_sub_prefix" {
+  type    = string
+  default = ""
+}
+
 # Pushing to this branch deploys. Only workflow runs on it can use the deploy role.
 variable "deploy_branch" {
   type    = string
@@ -336,6 +345,7 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 
 locals {
+  github_sub      = "${coalesce(var.github_sub_prefix, "repo:${var.github_repo}")}:ref:refs/heads/${var.deploy_branch}"
   github_oidc_arn = "arn:aws:iam::${data.aws_caller_identity.me.account_id}:oidc-provider/token.actions.githubusercontent.com"
 }
 
@@ -350,7 +360,7 @@ resource "aws_iam_role" "deploy" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:${var.github_repo}:ref:refs/heads/${var.deploy_branch}"
+          "token.actions.githubusercontent.com:sub" = local.github_sub
         }
       }
     }]

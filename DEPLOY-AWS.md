@@ -29,7 +29,10 @@ and run commands on this one server, and only from the `prod` branch.
 | Settings | AWS SSM Parameter Store under `/snackscout/env/`. On first boot, each parameter becomes one line in `/srv/snackscout/.env`. |
 
 Terraform for all of it is in `deploy/aws/`. To deploy from a different GitHub repo (for example a test fork),
-put `github_repo = "owner/SnackScout"` in `deploy/aws/terraform.tfvars` (gitignored) and apply again. Its state stays on the computer that runs `terraform apply`.
+put `github_repo = "owner/SnackScout"` in `deploy/aws/terraform.tfvars` (gitignored) and apply again.
+If GitHub uses the newer "immutable" repo name in its sign-in token (the deploy fails with *Not authorized to
+perform sts:AssumeRoleWithWebIdentity*), also set `github_sub_prefix` to what
+`gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix` prints. Its state stays on the computer that runs `terraform apply`.
 
 ## First-time setup (account admin)
 
