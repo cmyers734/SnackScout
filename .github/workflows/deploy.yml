@@ -1,0 +1,96 @@
+# Deploy SnackScout to the AWS server (https://snackscout.salinerobotics.com) on every push to the prod branch.
+#
+# 1. Build the container image (Dockerfile) on an ARM runner, the same CPU type as the server.
+# 2. Push it to ECR, tagged with the git sha and "latest".
+# 3. Tell the server (through SSM) to run that exact image. The server never pulls code from git.
+#
+# No AWS keys are stored in GitHub. The job signs in with GitHub's OIDC token, and the AWS role it gets
+# can only push to the snackscout ECR repository and run commands on the SnackScout server.
+# Set up in deploy/aws (see DEPLOY-AWS.md). Repo Settings -> Secrets and variables -> Actions -> Variables:
+#   AWS_DEPLOY_ROLE_ARN   (terraform output deploy_role_arn)
+#   AWS_INSTANCE_ID       (terraform output instance_id)
+#
+# Roll back: Actions -> Deploy -> Run workflow (branch: prod), and enter an older git sha (it must have been deployed before).
+name: Deploy
+
+on:
+  push:
+    branches: [prod]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Deploy an image that was built before (a git sha). Leave empty to build this commit."
+        required: false
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04-arm
+    if: vars.AWS_DEPLOY_ROLE_ARN != ''
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Pick the image tag
+        id: tag
+        run: |
+          sha="${{ inputs.sha }}"
+          [ -n "$sha" ] || sha="$GITHUB_SHA"
+          echo "image=${{ steps.ecr.outputs.registry }}/snackscout:$sha" >> "$GITHUB_OUTPUT"
+          echo "build=$([ -z '${{ inputs.sha }}' ] && echo yes || echo no)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        if: steps.tag.outputs.build == 'yes'
+
+      - name: Build and push the image
+        if: steps.tag.outputs.build == 'yes'
+        run: |
+          latest="${{ steps.ecr.outputs.registry }}/snackscout:latest"
+          docker build --build-arg GIT_SHA="$GITHUB_SHA" -t "${{ steps.tag.outputs.image }}" -t "$latest" .
+          docker push "${{ steps.tag.outputs.image }}"
+          docker push "$latest"
+
+      - name: Switch the server to the new image
+        env:
+          INSTANCE_ID: ${{ vars.AWS_INSTANCE_ID }}
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "SnackScout deploy ${IMAGE##*:}" \
+            --parameters "commands=[\"/usr/local/bin/snackscout-deploy $IMAGE\"]" \
+            --query Command.CommandId --output text)
+          echo "SSM command $id"
+          # Wait up to 10 min (the first image pull on a new server can be slow; the built-in waiter stops at 100 s).
+          status=Pending
+          for i in $(seq 1 120); do
+            sleep 5
+            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE_ID" --query Status --output text 2>/dev/null || echo Pending)
+            case "$status" in Pending|InProgress|Delayed) ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE_ID" \
+            --query '[Status,StandardOutputContent,StandardErrorContent]' --output text
+          [ "$status" = "Success" ]
+
+      - name: Check the site answers over https
+        run: |
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://snackscout.salinerobotics.com/api/public/status || true)
+            echo "attempt $i: HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 10
+          done
+          exit 1

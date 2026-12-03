@@ -1,0 +1,14 @@
+.git
+.github
+.venv
+.env
+.secret_key
+snackscout.db*
+cache
+clips
+analysis
+launcher_settings.json
+.launcher_webview
+deploy/aws
+**/__pycache__
+*.pyc

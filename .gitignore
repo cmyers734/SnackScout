@@ -9,3 +9,10 @@ analysis/
 .secret_key
 launcher_settings.json
 .launcher_webview/
+
+# Terraform (deploy/aws) state stays on the machine that applies it
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+terraform.tfvars
