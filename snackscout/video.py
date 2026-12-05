@@ -15,7 +15,7 @@ import requests
 import yt_dlp
 
 from . import cache, db
-from .config import CLIP_BEFORE, YTDLP_EXTRA
+from .config import CLIP_BEFORE, YOUTUBE_API_KEY, YTDLP_EXTRA
 
 YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|/live/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
 STOPWORDS = {"ftc", "first", "tech", "challenge", "the", "of", "and", "a", "at", "in", "for",
@@ -77,6 +77,10 @@ def video_meta(video_id: str, refresh=False) -> dict | None:
         return hit
     if hit and cache.get(key, 300):  # still live: re-check every 5 minutes
         return hit
+    if YOUTUBE_API_KEY:
+        meta = _api_meta(video_id)
+        if meta:
+            return cache.put(key, meta)
     try:
         with _ydl() as y:
             info = y.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
@@ -91,6 +95,81 @@ def video_meta(video_id: str, refresh=False) -> dict | None:
         chapters=[dict(t=c.get("title") or "", start=c.get("start_time") or 0) for c in info.get("chapters") or []],
     )
     return cache.put(key, meta)
+
+
+_DURATION_RE = re.compile(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?")
+_TS = r"(?P<ts>(?:\d{1,2}:)?\d{1,2}:\d{2})"
+_SEP = r"[\s\-–—|:•·()\[\]]*"
+# A chapter line starts with its time ("1:02:03 Q12") or ends with it ("Qual 12 - 1:02:03"), never mid-sentence.
+_CHAPTER_LINE_RES = (re.compile(rf"^{_SEP}{_TS}(?![\d:])(?:{_SEP}\s)?{_SEP}(?P<t>.+?)\s*$"),
+                     re.compile(rf"^\s*(?P<t>.+?){_SEP}(?<![\d:]){_TS}{_SEP}$"))
+_api_warned = set()
+
+
+def _iso_duration(s: str | None) -> int:
+    """'PT3H2M10S' -> 10930. Live streams in progress report 'P0D'."""
+    m = _DURATION_RE.fullmatch(s or "")
+    if not m:
+        return 0
+    d, h, mi, se = (int(x or 0) for x in m.groups())
+    return ((d * 24 + h) * 60 + mi) * 60 + se
+
+
+def _chapters_from_description(text: str) -> list[dict]:
+    """Timestamped lines such as '1:02:03 Q12' or 'Qual 12 - 1:02:03', the way YouTube (and yt-dlp) read chapters.
+    Needs at least two such lines, so a lone time mentioned in prose isn't taken for a chapter."""
+    out = []
+    for line in (text or "").splitlines():
+        m = _CHAPTER_LINE_RES[0].match(line) or _CHAPTER_LINE_RES[1].match(line)
+        if not m:
+            continue
+        parts = [int(p) for p in m.group("ts").split(":")]
+        start = parts[0] * 3600 + parts[1] * 60 + parts[2] if len(parts) == 3 else parts[0] * 60 + parts[1]
+        title = m.group("t").strip(" \t-–—|:•·()[]")
+        if title:
+            out.append(dict(t=title, start=start))
+    return sorted(out, key=lambda c: c["start"]) if len(out) >= 2 else []
+
+
+def _api_meta(video_id: str) -> dict | None:
+    """Video details from the YouTube Data API, in the same shape video_meta() returns. None if it can't."""
+    try:
+        # The key goes in a header, not the URL, so an error message (which quotes the URL) can't leak it to the log.
+        r = requests.get("https://www.googleapis.com/youtube/v3/videos", timeout=15,
+                         params={"part": "snippet,contentDetails,liveStreamingDetails", "id": video_id},
+                         headers={"X-Goog-Api-Key": YOUTUBE_API_KEY})
+        if r.status_code != 200:
+            reason = r.text[:200]
+            if reason not in _api_warned:  # say it once in the log, e.g. a bad key or the daily quota
+                _api_warned.add(reason)
+                print(f"YouTube Data API error {r.status_code}: {reason}", flush=True)
+            return None
+        items = r.json().get("items") or []
+    except (requests.RequestException, ValueError) as e:
+        print(f"YouTube Data API unreachable: {e}", flush=True)
+        return None
+    if not items:
+        return None
+    it = items[0]
+    sn, live_d = it.get("snippet") or {}, it.get("liveStreamingDetails")
+    content = sn.get("liveBroadcastContent")
+    if content == "live":
+        live = "is_live"
+    elif content == "upcoming":
+        live = "is_upcoming"
+    elif live_d and live_d.get("actualStartTime"):
+        live = "was_live"
+    else:
+        live = "not_live"
+    actual = ts((live_d or {}).get("actualStartTime"))
+    scheduled = ts((live_d or {}).get("scheduledStartTime"))
+    return dict(
+        id=it["id"], title=sn.get("title") or "", channel=sn.get("channelTitle") or "",
+        duration=_iso_duration((it.get("contentDetails") or {}).get("duration")), live_status=live,
+        upload_ts=actual or scheduled or ts(sn.get("publishedAt")),
+        start_ts=actual if live in LIVE_STATES else None,
+        chapters=_chapters_from_description(sn.get("description")),
+    )
 
 
 def yt_search(query: str, n=10) -> list[dict]:

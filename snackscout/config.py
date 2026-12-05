@@ -15,6 +15,9 @@ OUR_TEAM = os.getenv("OUR_TEAM_NUMBER", "")
 # Optional: a cookies.txt exported from a browser logged in to YouTube. Cloud servers sometimes get
 # "Sign in to confirm you're not a bot" from YouTube; cookies usually fix that. Use a throwaway account.
 YTDLP_EXTRA = {"cookiefile": os.getenv("YTDLP_COOKIES")} if os.getenv("YTDLP_COOKIES") else {}
+# Optional: a YouTube Data API v3 key. When set, livestream details (start time, length, chapters) come from
+# Google's official API, which works from cloud servers that YouTube blocks for yt-dlp. Free: 10,000 lookups/day.
+YOUTUBE_API_KEY = os.getenv("YOUTUBE_API_KEY", "").strip()
 
 # Team code: teammates need it once to create their account. (Stored in .env as TEAM_PASSWORD; once an
 # admin changes it in Settings, the team-wide value in the database/cloud wins.)
