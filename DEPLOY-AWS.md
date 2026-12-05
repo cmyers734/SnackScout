@@ -43,15 +43,24 @@ perform sts:AssumeRoleWithWebIdentity*), also set `github_sub_prefix` to what
    aws ssm put-parameter --type SecureString --name /snackscout/env/FTC_EVENTS_TOKEN    --value '...'
    aws ssm put-parameter --type SecureString --name /snackscout/env/TEAM_PASSWORD       --value '...'
    ```
-   `TEAM_PASSWORD` is the team code. You need it to create the first admin account on the website.
-   Optional extras work the same way: `SUPABASE_URL`, `SUPABASE_KEY`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`,
-   `SLACK_CHANNEL`.
+   `TEAM_PASSWORD` is the team code, used only until an admin sets one in Settings (that one syncs and wins).
+   Also add these the same way (`SecureString`):
+   - `SUPABASE_URL`, `SUPABASE_KEY` (the `service_role` key): the team cloud. The server then gets everyone's
+     accounts, notes and the team code from it, so there is no first admin to create.
+   - `YOUTUBE_API_KEY`: a YouTube Data API v3 key (Google Cloud → APIs & Services → enable *YouTube Data API v3* →
+     Credentials → API key; restrict it to that API and to the server's IP). YouTube blocks yt-dlp from AWS, so
+     without it every match shows "no video".
+   - Optional: `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_CHANNEL`.
+
+   The server reads these only on its first boot. To add one later, put it in SSM *and* in `/srv/snackscout/.env`,
+   then restart (see below).
 2. **Build it:** `cd deploy/aws && terraform init && terraform apply`. It prints `url`, `instance_id`,
    `ecr_repository` and `deploy_role_arn`. The server sets itself up in a few minutes, then waits for the first image.
 3. **Connect GitHub.** In the repo, open **Settings → Secrets and variables → Actions → Variables** and add
    `AWS_DEPLOY_ROLE_ARN` and `AWS_INSTANCE_ID` from the Terraform output.
 4. **First deploy:** push to `prod` (e.g. `git push origin main:prod`), or Actions → Deploy → **Run workflow**.
-5. Open the site, enter the team code, and create the admin account.
+5. Open the site and log in with your usual SnackScout account. (Without Supabase it starts empty: enter the team
+   code and create the admin account.)
 
 ## Getting onto the server
 
@@ -75,7 +84,8 @@ docker run --rm -p 5000:5000 -v "$PWD/.env:/app/.env" -v snackscout-data:/data s
 
 ## Known limits
 
-- **YouTube may block clip downloads** from a cloud server ("Sign in to confirm you're not a bot"). Put a
+- **YouTube blocks yt-dlp from AWS** ("Sign in to confirm you're not a bot"). Finding match videos uses the
+  YouTube Data API instead (`YOUTUBE_API_KEY`), but **clip downloads and Auto-sync** still need yt-dlp. Put a
   `youtube-cookies.txt` in `/srv/snackscout/cache/` and set `YTDLP_COOKIES=/app/cache/youtube-cookies.txt` in `.env`
   (see DEPLOY.md), or download and analyze clips on the team laptop.
   yt-dlp isn't pinned, so each deploy gets the newest one. Re-run the Deploy action if YouTube downloads break.
